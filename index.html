@@ -660,7 +660,7 @@ header{min-height:112px;padding:16px 16px 18px}
         <div class="league-page-stat"><small>あなたのポイント</small><strong id="leaguePagePoints">0 pt</strong></div>
         <div class="league-page-stat"><small>次回の判定</small><strong id="leaguePageOutcome">維持</strong></div>
       </div>
-      <div class="notice" id="leaguePagePointRange">仮想参加者のPt範囲：20～1,000 pt</div>
+      <div class="notice" id="leaguePagePointRange">仮想参加者のPt範囲：20～2,000 pt</div>
       <p class="muted small">仮想参加者999人のポイントは、このリーグ戦の開始時に範囲内からランダムに決まり、次回更新まで固定されます。あなたは問題を1問正解するごとに1pt獲得します。</p>
       <div class="league-rank-table-wrap" role="region" aria-label="リーグランキング一覧" tabindex="0">
         <table class="league-rank-table">
@@ -1205,7 +1205,7 @@ header{min-height:112px;padding:16px 16px 18px}
       </div>
       <div class="mode-card" style="margin-top:14px">
         <h3>🎯 ミッションの進捗</h3>
-        <p>ミッション900件の進捗と報酬受取状況をリセットします。累計正解数、学習回数、単語の習得記録、EXP・レベル、コイン・ダイヤなどはそのまま保持されます。ミッションは1件につき💎×1を受け取れます。</p>
+        <p>ミッションの進捗をリセットします。累計正解数、学習回数、単語の習得記録、EXP・レベル、コイン・ダイヤ、受取済み報酬は保持されます。受取済みのミッション報酬は再取得できません。</p>
         <div class="row" style="margin:12px 0">
           <strong id="settingsMissionSummary">ミッション報酬 0 / 900件受取済み</strong>
         </div>
@@ -26262,6 +26262,19 @@ const ACTIVE_ACCOUNT_KEY = 'targetFeverActiveAccount_v1';
 const PREVIOUS_STORAGE_KEY = 'targetFeverData_v2';
 const LEGACY_KEY = 'englishMasterData_v1';
 function accountDataStorageKey(accountId){return `targetFeverAccountData_${accountId}`;}
+function missionClaimLedgerStorageKey(){return `${STORAGE_KEY}__missionClaimsEver_v1`;}
+function readMissionClaimLedger(){
+  try{
+    const value=JSON.parse(localStorage.getItem(missionClaimLedgerStorageKey())||'[]');
+    return Array.isArray(value)?value:[];
+  }catch(error){console.warn('ミッション報酬の永久受取記録を読み込めませんでした。',error);return [];}
+}
+function writeMissionClaimLedger(ids){
+  try{
+    localStorage.setItem(missionClaimLedgerStorageKey(),JSON.stringify(ids));
+    return true;
+  }catch(error){console.warn('ミッション報酬の永久受取記録を保存できませんでした。',error);return false;}
+}
 function readAccountStore(){
   try{
     const parsed=JSON.parse(localStorage.getItem(ACCOUNT_STORE_KEY)||'null');
@@ -26678,15 +26691,17 @@ MISSION_DEFINITIONS.push(
 );
 
 const LEAGUE_DEFINITIONS=[
-  {id:'bronze',name:'ブロンズリーグ',minPt:20,maxPt:1000},
-  {id:'silver',name:'シルバーリーグ',minPt:40,maxPt:2000},
-  {id:'gold',name:'ゴールドリーグ',minPt:60,maxPt:3000},
-  {id:'platinum',name:'プラチナリーグ',minPt:80,maxPt:4000},
-  {id:'legend',name:'レジェンドリーグ',minPt:100,maxPt:5000}
+  {id:'bronze',name:'ブロンズリーグ',minPt:20,maxPt:2000},
+  {id:'silver',name:'シルバーリーグ',minPt:40,maxPt:4000},
+  {id:'gold',name:'ゴールドリーグ',minPt:60,maxPt:6000},
+  {id:'platinum',name:'プラチナリーグ',minPt:80,maxPt:8000},
+  {id:'legend',name:'レジェンドリーグ',minPt:100,maxPt:10000}
 ];
 const LEAGUE_PARTICIPANTS=1000;
 const LEAGUE_VIRTUAL_PARTICIPANTS=LEAGUE_PARTICIPANTS-1;
 const LEAGUE_POINTS_PER_CORRECT=1;
+// Range migration version: old saved opponents are rerolled once with the new league-specific ranges.
+const LEAGUE_OPPONENT_RANGE_VERSION=2;
 function getLeagueDefinition(tier){return LEAGUE_DEFINITIONS.find(league=>league.id===tier)||LEAGUE_DEFINITIONS[0];}
 function generateLeagueOpponents(tier){
   const league=getLeagueDefinition(tier);
@@ -26704,7 +26719,7 @@ function getNextLeagueUpdateAt(from=Date.now()){
   return date.getTime();
 }
 function createDefaultLeagueState(now=Date.now()){
-  return {tier:'bronze',points:0,opponents:generateLeagueOpponents('bronze'),playerTieBreaker:Math.random(),nextUpdateAt:getNextLeagueUpdateAt(now),seasonStartAt:now,lastResult:'',lastSettledTier:'',lastSettledRank:1000,lastResultAt:0};
+  return {tier:'bronze',points:0,opponents:generateLeagueOpponents('bronze'),opponentRangeVersion:LEAGUE_OPPONENT_RANGE_VERSION,playerTieBreaker:Math.random(),nextUpdateAt:getNextLeagueUpdateAt(now),seasonStartAt:now,lastResult:'',lastSettledTier:'',lastSettledRank:1000,lastResultAt:0};
 }
 function normalizeLeagueState(raw){
   if(!raw||typeof raw!=='object')return createDefaultLeagueState();
@@ -26712,13 +26727,15 @@ function normalizeLeagueState(raw){
   const tier=validTiers.includes(raw.tier)?raw.tier:'bronze';
   const league=getLeagueDefinition(tier);
   const rawOpponents=Array.isArray(raw.opponents)?raw.opponents:[];
-  const opponents=rawOpponents.length===LEAGUE_VIRTUAL_PARTICIPANTS?rawOpponents.map((opponent,index)=>({
+  const hasCurrentRange=Number(raw.opponentRangeVersion)===LEAGUE_OPPONENT_RANGE_VERSION;
+  const opponents=hasCurrentRange&&rawOpponents.length===LEAGUE_VIRTUAL_PARTICIPANTS?rawOpponents.map((opponent,index)=>({
     id:index+1,
     points:Math.min(league.maxPt,Math.max(league.minPt,Math.floor(Number(opponent?.points)||league.minPt))),
     tieBreaker:Number.isFinite(Number(opponent?.tieBreaker))?Number(opponent.tieBreaker):Math.random()
   })):generateLeagueOpponents(tier);
   return {
     tier,
+    opponentRangeVersion:LEAGUE_OPPONENT_RANGE_VERSION,
     points:Math.max(0,Math.floor(Number(raw.points)||0)),
     opponents,
     playerTieBreaker:Number.isFinite(Number(raw.playerTieBreaker))?Number(raw.playerTieBreaker):Math.random(),
@@ -26805,6 +26822,7 @@ function advanceLeagueSeason(state,pending,expired=false,reward=null){
   state.tier=LEAGUE_DEFINITIONS[nextTierIndex].id;
   state.points=0;
   state.opponents=generateLeagueOpponents(state.tier);
+  state.opponentRangeVersion=LEAGUE_OPPONENT_RANGE_VERSION;
   state.playerTieBreaker=Math.random();
   state.seasonStartAt=expired?(Number(pending.expiresAt)||pending.settledAt):pending.settledAt;
   state.nextUpdateAt=expired?getNextLeagueUpdateAt(state.seasonStartAt+1000):(Number(pending.expiresAt)||getNextLeagueUpdateAt(pending.settledAt+1000));
@@ -26830,6 +26848,7 @@ function processLeagueDailyUpdate(now=Date.now()){
     if(!activeAccount){
       state.points=0;
       state.opponents=generateLeagueOpponents(state.tier);
+      state.opponentRangeVersion=LEAGUE_OPPONENT_RANGE_VERSION;
       state.playerTieBreaker=Math.random();
       state.seasonStartAt=settledAt;
       state.nextUpdateAt=getNextLeagueUpdateAt(settledAt+1000);
@@ -27257,7 +27276,7 @@ function makeStarterData(){
     ...THIRD_STARTER_WORDS.map((w,i)=>({...w,id:`ct_vocab3_${String(i+1).padStart(4,'0')}`,unit:w.unit,weak:false,correctCount:0,wrongCount:0,correctStreak:0,bestStreak:0})),
     ...FOURTH_STARTER_WORDS.map((w,i)=>({...w,id:`ct_vocab4_${String(i+1).padStart(4,'0')}`,unit:w.unit,weak:false,correctCount:0,wrongCount:0,correctStreak:0,bestStreak:0})),
     ...FIFTH_STARTER_WORDS.map((w,i)=>({...w,id:`ct_vocab5_${String(i+1).padStart(4,'0')}`,unit:w.unit,weak:false,correctCount:0,wrongCount:0,correctStreak:0,bestStreak:0}))
-  ],totalExp:0,studyCount:0,perfectQuizCount:0,correctAnswers:0,weeklyCorrectAnswers:0,weeklyRankingWeekKey:'',diamondProgress:0,coins:0,diamonds:0,roulettePlaysUsed:0,rouletteCarryoverPlays:0,rouletteFreePlays:0,rouletteFreePlaysInitialized:true,scratchNextAvailableAt:0,scratchLastReward:'',scratchLastAt:0,scratchPendingPrize:null,graduationRewardClaimed:false,graduationRewardVersion:0,quizCountdownEnabled:true,missionProgressBaseline:{correctAnswers:0,studyCount:0,perfectQuizCount:0,mastered:0,licensed:0,level:0,bestStreak:0},missionResetCycle:0,claimedMissions:[],soundEnabled:true,bgmEnabled:false,sfxVolume:0.7,musicVolume:0.4,pronunciationVolume:0.85,ownedBackgrounds:[],selectedBackground:'default',timeBoostItems:0,twoChoiceItems:0,hintItems:0,shuffleItems:0,skipItems:0,weakMarkItems:0,timeBoost10Items:0,eliminateItems:0,hintTwoItems:0,repeatWordItems:0,perfectAnswerItems:0,meaningRevealItems:0,coinBoostUntil:0,coinBoostNextAvailableAt:0,diamondBoostUntil:0,coinRewardFiveXUntil:0,coinPurchaseBoostMultiplier:1,coinPurchaseBoostUntil:0,diamondPurchaseBoostMultiplier:1,diamondPurchaseBoostUntil:0,scratchCoinBoostMultiplier:1,scratchCoinBoostUntil:0,scratchDiamondBoostMultiplier:1,scratchDiamondBoostUntil:0};
+  ],totalExp:0,studyCount:0,perfectQuizCount:0,correctAnswers:0,weeklyCorrectAnswers:0,weeklyRankingWeekKey:'',diamondProgress:0,coins:0,diamonds:0,roulettePlaysUsed:0,rouletteCarryoverPlays:0,rouletteFreePlays:0,rouletteFreePlaysInitialized:true,scratchNextAvailableAt:0,scratchLastReward:'',scratchLastAt:0,scratchPendingPrize:null,graduationRewardClaimed:false,graduationRewardVersion:0,quizCountdownEnabled:true,missionProgressBaseline:{correctAnswers:0,studyCount:0,perfectQuizCount:0,mastered:0,licensed:0,level:0,bestStreak:0},missionResetCycle:0,claimedMissions:[],claimedMissionsEver:[],soundEnabled:true,bgmEnabled:false,sfxVolume:0.7,musicVolume:0.4,pronunciationVolume:0.85,ownedBackgrounds:[],selectedBackground:'default',timeBoostItems:0,twoChoiceItems:0,hintItems:0,shuffleItems:0,skipItems:0,weakMarkItems:0,timeBoost10Items:0,eliminateItems:0,hintTwoItems:0,repeatWordItems:0,perfectAnswerItems:0,meaningRevealItems:0,coinBoostUntil:0,coinBoostNextAvailableAt:0,diamondBoostUntil:0,coinRewardFiveXUntil:0,coinPurchaseBoostMultiplier:1,coinPurchaseBoostUntil:0,diamondPurchaseBoostMultiplier:1,diamondPurchaseBoostUntil:0,scratchCoinBoostMultiplier:1,scratchCoinBoostUntil:0,scratchDiamondBoostMultiplier:1,scratchDiamondBoostUntil:0};
 }
 function restoreProgress(source, words, defaults={}){
   const correctAnswers=Math.max(0,Number(source.correctAnswers)||0);
@@ -27275,7 +27294,7 @@ function restoreProgress(source, words, defaults={}){
     bestStreak:Math.max(0,Number(raw?.bestStreak)||0),
     perfectQuizCount:Math.max(0,Number(raw?.perfectQuizCount)||0)
   });
-  const claimedMissions=Array.isArray(source.claimedMissions)?[...new Set(source.claimedMissions.filter(id=>validMissionIds.has(id)))]:[];
+  const claimedMissions=[...new Set([...(Array.isArray(source.claimedMissions)?source.claimedMissions:[]),...(Array.isArray(source.claimedMissionsEver)?source.claimedMissionsEver:[]),...readMissionClaimLedger()].filter(id=>validMissionIds.has(id)))];
   return {
     wordBankVersion:Math.max(0,Number(source.wordBankVersion)||0),
     leagueState:normalizeLeagueState(source.leagueState),
@@ -27303,6 +27322,7 @@ function restoreProgress(source, words, defaults={}){
     missionProgressBaseline:normalizeBaseline(source.missionProgressBaseline),
     missionResetCycle:Math.max(0,Math.floor(Number(source.missionResetCycle)||0)),
     claimedMissions,
+    claimedMissionsEver:[...claimedMissions],
     soundEnabled:source.soundEnabled!==false,
     bgmEnabled:source.bgmEnabled===true,
     sfxVolume:Math.max(0,Math.min(1,Number(source.sfxVolume===undefined?0.7:source.sfxVolume)||0)),
@@ -27462,9 +27482,22 @@ function save(){
   try {
     const stored=JSON.parse(localStorage.getItem(STORAGE_KEY)||'null');
     if(stored?.leagueState)data.leagueState=mergeLeagueStates(data.leagueState,stored.leagueState);
+    const validClaims=normalizeClaimedMissionIds([
+      ...(data.claimedMissions||[]),
+      ...(data.claimedMissionsEver||[]),
+      ...(Array.isArray(stored?.claimedMissions)?stored.claimedMissions:[]),
+      ...(Array.isArray(stored?.claimedMissionsEver)?stored.claimedMissionsEver:[]),
+      ...readMissionClaimLedger()
+    ]);
+    data.claimedMissions=validClaims;
+    data.claimedMissionsEver=[...validClaims];
+    // Main data is saved first, including both the claimed IDs and currency balance.
     localStorage.setItem(STORAGE_KEY,JSON.stringify(data));
+    // Separate monotonic ledger prevents progress resets or stale tabs from restoring claimable IDs.
+    writeMissionClaimLedger(validClaims);
+    return true;
   }
-  catch(error){ alert('データを保存できませんでした。ブラウザの保存容量を確認してください。'); }
+  catch(error){ alert('データを保存できませんでした。ブラウザの保存容量を確認してください。');return false; }
 }
 function getWeeklyRankingPeriod(now=Date.now()){
   const current=new Date(now);
@@ -28100,6 +28133,7 @@ function deleteActiveAccount(){
     localStorage.setItem(ACCOUNT_STORE_KEY,JSON.stringify({accounts:remainingAccounts}));
     accountStore.accounts=remainingAccounts;
     localStorage.removeItem(accountDataStorageKey(target.id));
+    localStorage.removeItem(`${accountDataStorageKey(target.id)}__missionClaimsEver_v1`);
     localStorage.removeItem(ACTIVE_ACCOUNT_KEY);
     activeAccount=null;
     STORAGE_KEY=BASE_STORAGE_KEY;
@@ -28116,7 +28150,7 @@ function deleteActiveAccount(){
     const latest=readAccountStore();
     accountStore.accounts=latest.accounts;
     if(!accountStore.accounts.some(account=>account.id===target.id)){
-      try{localStorage.removeItem(accountDataStorageKey(target.id));localStorage.removeItem(ACTIVE_ACCOUNT_KEY);}catch(ignore){}
+      try{localStorage.removeItem(accountDataStorageKey(target.id));localStorage.removeItem(`${accountDataStorageKey(target.id)}__missionClaimsEver_v1`);localStorage.removeItem(ACTIVE_ACCOUNT_KEY);}catch(ignore){}
       activeAccount=null;STORAGE_KEY=BASE_STORAGE_KEY;data=loadData();refreshAll();save();updateAccountUI();
       alert('アカウントは削除されましたが、保存データの一部を整理できませんでした。');
     }else{
@@ -28605,20 +28639,28 @@ function normalizeClaimedMissionIds(ids){
 function syncMissionClaimStateFromStorage(){
   try{
     const stored=JSON.parse(localStorage.getItem(STORAGE_KEY)||'null');
-    if(!stored || !Array.isArray(stored.claimedMissions))return;
-    const storedCycle=Math.max(0,Math.floor(Number(stored.missionResetCycle)||0));
+    const storedCycle=Math.max(0,Math.floor(Number(stored?.missionResetCycle)||0));
     const currentCycle=Math.max(0,Math.floor(Number(data.missionResetCycle)||0));
     if(storedCycle>currentCycle){
       data.missionResetCycle=storedCycle;
-      if(stored.missionProgressBaseline && typeof stored.missionProgressBaseline==='object'){
+      if(stored?.missionProgressBaseline && typeof stored.missionProgressBaseline==='object'){
         data.missionProgressBaseline={...data.missionProgressBaseline,...stored.missionProgressBaseline};
       }
-      data.claimedMissions=normalizeClaimedMissionIds(stored.claimedMissions);
-    }else if(storedCycle===currentCycle){
-      data.claimedMissions=normalizeClaimedMissionIds([...(data.claimedMissions||[]),...stored.claimedMissions]);
     }
+    // The received list is always merged, never replaced, regardless of reset cycle.
+    const merged=normalizeClaimedMissionIds([
+      ...(data.claimedMissions||[]),
+      ...(data.claimedMissionsEver||[]),
+      ...(Array.isArray(stored?.claimedMissions)?stored.claimedMissions:[]),
+      ...(Array.isArray(stored?.claimedMissionsEver)?stored.claimedMissionsEver:[]),
+      ...readMissionClaimLedger()
+    ]);
+    data.claimedMissions=merged;
+    data.claimedMissionsEver=[...merged];
+    writeMissionClaimLedger(merged);
   }catch(error){console.warn('ミッションの受取状況を同期できませんでした。',error);}
 }
+
 function rewardLine(symbol,amount){
   const quantity=Number(String(amount||'').replace(/,/g,''));
   return Number.isFinite(quantity)&&quantity>0?`${symbol}×${amount}`:'';
@@ -28731,7 +28773,7 @@ function renderMissions(){
       <div class="feature-reward">報酬：${reward}</div>
       <button type="button" class="${done?'primary':'secondary'}" data-claim-mission="${mission.id}" ${done?'':'disabled'}>${actionLabel}</button>
     </article>`;
-  }).join(''):`<div class="notice">表示できるミッションはありません。ミッションの進捗をリセットすると、再び最初から挑戦できます。</div>`;
+  }).join(''):`<div class="notice">未受取のミッションはありません。受取済みの報酬は、進捗をリセットしても再取得できません。</div>`;
 
   const claimableCount=visibleMissions.filter(entry=>entry.current>=entry.mission.target).length;
   const claimAllButton=document.getElementById('claimAllMissionsBtn');
@@ -28753,7 +28795,9 @@ function commitMissionClaims(requestedIds){
   missionClaimBusy=true;
   try{
     syncMissionClaimStateFromStorage();
-    const alreadyClaimed=new Set(data.claimedMissions||[]);
+    const alreadyClaimed=new Set(normalizeClaimedMissionIds([
+      ...(data.claimedMissions||[]),...(data.claimedMissionsEver||[]),...readMissionClaimLedger()
+    ]));
     const requested=[...new Set(requestedIds)];
     const eligible=requested
       .map(id=>MISSION_DEFINITIONS.find(mission=>mission.id===id))
@@ -28761,6 +28805,7 @@ function commitMissionClaims(requestedIds){
     if(!eligible.length)return 0;
     const newClaims=eligible.map(mission=>mission.id);
     data.claimedMissions=normalizeClaimedMissionIds([...alreadyClaimed,...newClaims]);
+    data.claimedMissionsEver=[...data.claimedMissions];
     const diamondsEarned=eligible.reduce((sum,mission)=>sum+Math.max(0,Number(mission.reward?.diamonds)||0),0);
     data.diamonds=(Number(data.diamonds)||0)+diamondsEarned;
     let graduationEarned=0;
@@ -28770,7 +28815,7 @@ function commitMissionClaims(requestedIds){
       graduationEarned=100;
       data.diamonds+=graduationEarned;
     }
-    save();
+    if(!save())return 0;
     // refreshAll()で一括受取ボタンの状態を正しく描画できるよう先にロックを解除。
     missionClaimBusy=false;
     refreshAll();
@@ -30096,12 +30141,15 @@ document.getElementById('resetMissionProgressBtn').addEventListener('click',()=>
   if(claimedCount===0 && Object.keys(current).every(key=>Number(data.missionProgressBaseline?.[key]||0)===current[key])){
     alert('ミッションの進捗はすでにリセット済みです。');return;
   }
-  if(!confirm(`ミッション報酬の受取状況 ${claimedCount}件をリセットしますか？\n累計正解数・学習回数・単語の習得記録・EXP・レベル・コイン・ダイヤは保持されます。習得度・免許皆伝度の進捗も現在値を基準にリセットされます。\nリセット後は現在の学習記録を新しいスタート地点として、ミッションを再度進められます。修了証の💎×100報酬は1回限りです。ミッションの再達成時は1件につき💎×1を再度受け取れます。`))return;
+  if(!confirm(`ミッションの進捗をリセットしますか？
+累計正解数・学習回数・単語の習得記録・EXP・レベル・コイン・ダイヤは保持されます。習得度・免許皆伝度の進捗は現在値を基準に再スタートします。
+重要：受取済みミッションの報酬は永久に受取済みのままです。一度受け取った報酬を再び受け取ることはできません。未受取のミッションは引き続き挑戦できます。`))return;
   data.missionProgressBaseline={...current};
   data.missionResetCycle=Math.max(0,Math.floor(Number(data.missionResetCycle)||0))+1;
-  data.claimedMissions=[];
+  // Keep claimedMissions and claimedMissionsEver permanently; progress reset is not a reward reset.
+  syncMissionClaimStateFromStorage();
   save();refreshAll();
-  alert('ミッションの進捗をリセットしました。学習記録や通貨は保持されています。');
+  alert('ミッションの進捗をリセットしました。受取済み報酬は永久に受取済みとして保持されています。');
 });
 document.getElementById('quizCountdownToggle').addEventListener('click',()=>{
   data.quizCountdownEnabled=data.quizCountdownEnabled===false;
@@ -30165,15 +30213,19 @@ window.addEventListener('storage',event=>{
     if(latest.leagueState)data.leagueState=mergeLeagueStates(data.leagueState,latest.leagueState);
     const latestCycle=Math.max(0,Math.floor(Number(latest.missionResetCycle)||0));
     const currentCycle=Math.max(0,Math.floor(Number(data.missionResetCycle)||0));
-    const validIds=new Set(MISSION_DEFINITIONS.map(mission=>mission.id));
-    const latestClaims=normalizeClaimedMissionIds(latest.claimedMissions);
     if(latestCycle>currentCycle){
       data.missionResetCycle=latestCycle;
       if(latest.missionProgressBaseline && typeof latest.missionProgressBaseline==='object')data.missionProgressBaseline={...data.missionProgressBaseline,...latest.missionProgressBaseline};
-      data.claimedMissions=latestClaims;
-    }else if(latestCycle===currentCycle){
-      data.claimedMissions=normalizeClaimedMissionIds([...(data.claimedMissions||[]),...latestClaims]);
     }
+    const mergedClaims=normalizeClaimedMissionIds([
+      ...(data.claimedMissions||[]),...(data.claimedMissionsEver||[]),
+      ...(Array.isArray(latest.claimedMissions)?latest.claimedMissions:[]),
+      ...(Array.isArray(latest.claimedMissionsEver)?latest.claimedMissionsEver:[]),
+      ...readMissionClaimLedger()
+    ]);
+    data.claimedMissions=mergedClaims;
+    data.claimedMissionsEver=[...mergedClaims];
+    writeMissionClaimLedger(mergedClaims);
     refreshAll();
   }catch(error){console.warn('別タブとのミッション同期に失敗しました。',error);}
 });
